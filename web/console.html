@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>牵引供电调度台</title>
+<style>
+body { font-family: "Microsoft YaHei", sans-serif; margin: 0; background: #10263b; color: #dce9f5; }
+header { background: #0b1a2b; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; }
+h1 { font-size: 18px; margin: 0; }
+main { padding: 16px 20px; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.card { background: #16334d; border: 1px solid #2b587d; border-radius: 6px; padding: 12px; }
+.card h2 { font-size: 14px; margin: 0 0 8px; color: #8fc7ef; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+td, th { border: 1px solid #2b587d; padding: 4px 6px; text-align: left; }
+.badge { display: inline-block; padding: 1px 6px; border-radius: 3px; font-size: 12px; }
+.running { background: #1e6f3e; color: #d9f5e3; }
+.tripped { background: #a0261f; color: #ffe3e0; }
+.off { background: #4a5568; color: #dbe4ee; }
+button { background: #2563a8; border: 0; color: white; padding: 4px 10px; border-radius: 4px; cursor: pointer; }
+button:hover { background: #2f77c4; }
+</style>
+</head>
+<body>
+<header>
+<h1>牵引变电所整流机组监控台</h1>
+<span id="clock"></span>
+</header>
+<main>
+<div class="grid">
+<div class="card"><h2>机组状态</h2><table id="units"><thead><tr><th>机组</th><th>状态</th><th>就地</th><th>操作</th></tr></thead><tbody></tbody></table></div>
+<div class="card"><h2>直流母线</h2><table id="buses"><thead><tr><th>母线</th><th>电压</th><th>状态</th></tr></thead><tbody></tbody></table></div>
+<div class="card"><h2>保护装置</h2><table id="protects"><thead><tr><th>机组</th><th>保护</th><th>状态</th><th>原因</th></tr></thead><tbody></tbody></table></div>
+</div>
+<div class="grid" style="margin-top:12px">
+<div class="card"><h2>负荷</h2><div id="load">-</div></div>
+<div class="card"><h2>告警</h2><div id="alerts">-</div></div>
+<div class="card"><h2>运行记录</h2><div id="records">-</div></div>
+</div>
+</main>
+<script>
+function badge(state) {
+  var cls = "off";
+  if (state === "running" || state === "normal") { cls = "running"; }
+  if (state === "tripped" || state === "overvoltage") { cls = "tripped"; }
+  return '<span class="badge ' + cls + '">' + state + "</span>";
+}
+function fmt(v) { return Number(v).toFixed(1); }
+function action(path, body) {
+  return fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
+    .then(function (r) { return r.json(); })
+    .then(function (d) { refresh(); return d; });
+}
+function refresh() {
+  fetch("/api/v1/summary").then(function (r) { return r.json(); }).then(function (s) {
+    var u = document.querySelector("#units tbody");
+    u.innerHTML = "";
+    s.units.forEach(function (row) {
+      var tr = document.createElement("tr");
+      tr.innerHTML = "<td>" + row.id + "</td><td>" + badge(row.state) + "</td><td>" + (row.local ? "是" : "否") +
+        "</td><td><button onclick=\"action('/api/v1/unit/" + row.id + "/start')\">启动</button> " +
+        "<button onclick=\"action('/api/v1/unit/" + row.id + "/stop')\">停机</button> " +
+        "<button onclick=\"action('/api/v1/protect/" + row.id + "/restore',{command_id:Date.now()})\">复归</button></td>";
+      u.appendChild(tr);
+    });
+    var b = document.querySelector("#buses tbody");
+    b.innerHTML = "";
+    s.buses.forEach(function (row) {
+      var tr = document.createElement("tr");
+      tr.innerHTML = "<td>" + row.id + "</td><td>" + fmt(row.voltage) + " V</td><td>" + badge(row.state) + "</td>";
+      b.appendChild(tr);
+    });
+    var p = document.querySelector("#protects tbody");
+    p.innerHTML = "";
+    s.protects.forEach(function (row) {
+      var tr = document.createElement("tr");
+      tr.innerHTML = "<td>" + row.unit_id + "</td><td>" + row.id + "</td><td>" + badge(row.state) + "</td><td>" + (row.reason || "-") + "</td>";
+      p.appendChild(tr);
+    });
+    document.querySelector("#load").textContent = "当前 " + fmt(s.total_load) + " MW / 峰值 " + fmt(s.peak_load) + " MW";
+    document.querySelector("#alerts").textContent = "告警条数 " + s.alerts + " / 复归 " + s.restores + " / 待处理 " + s.pending_restores;
+    document.querySelector("#records").textContent = "记录 " + s.records + " 条 / 命令 " + s.commands + " 次";
+  });
+}
+setInterval(function () {
+  document.querySelector("#clock").textContent = new Date().toLocaleString();
+}, 1000);
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>
