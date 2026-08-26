@@ -23,6 +23,10 @@ func (p *Protect) waitConfirm(ctx context.Context, breaker Breaker) (bool, error
 		p.releaseWait()
 		return res.confirmed, res.err
 	case <-time.After(p.timeout):
+		// Confirmation did not arrive in time: cancel the outstanding
+		// ConfirmOpen goroutine so the wait cannot linger, then surface the
+		// timeout to the caller. Trip() is responsible for resetting state.
+		p.releaseWait()
 		return false, ErrTripTimeout
 	}
 }
@@ -43,6 +47,10 @@ func (p *Protect) Trip(ctx context.Context, breaker Breaker, source UnitStateSou
 	}
 	confirmed, err := p.waitConfirm(ctx, breaker)
 	if err != nil || !confirmed {
+		// The trip did not complete (timeout or breaker never confirmed open).
+		// Return to armed so the operator can re-trip without a restart;
+		// otherwise the protect stays stuck in "acting" and reset is ignored.
+		p.abortTrip(unitID)
 		return p.waitOutcome(err)
 	}
 	p.mu.Lock()
@@ -60,4 +68,13 @@ func (p *Protect) waitOutcome(err error) error {
 		return ErrTripTimeout
 	}
 	return ErrBreakerConfirmFailed
+}
+
+// abortTrip restores the protect to armed after a trip failed to confirm, so a
+// subsequent trip is not rejected as busy and the flow is not wedged in acting.
+func (p *Protect) abortTrip(unitID string) {
+	p.mu.Lock()
+	p.state = ProtectArmed
+	p.mu.Unlock()
+	p.publish(ProtectArmed, "trip-aborted", unitID)
 }

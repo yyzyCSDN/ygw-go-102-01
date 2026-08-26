@@ -101,3 +101,76 @@ func TestTripCount(t *testing.T) {
 func applyRunning(u *unit.Unit, bus *event.Bus) {
 	u.ApplyEvent(event.Event{Kind: event.KindUnitState, UnitID: u.ID(), Seq: 1, Payload: map[string]string{"state": "running"}})
 }
+
+// hangingBreaker mimics a real breaker whose position confirmation never
+// arrives within the trip timeout: ConfirmOpen blocks on the request context
+// until it is cancelled, so the protect must time out.
+type hangingBreaker struct {
+	pos dc.BreakerPos
+	ops int
+}
+
+func (b *hangingBreaker) Position() dc.BreakerPos        { return b.pos }
+func (b *hangingBreaker) Operations() int             { return b.ops }
+func (b *hangingBreaker) Close() error                { return nil }
+func (b *hangingBreaker) Open() error                  { return nil }
+func (b *hangingBreaker) ConfirmOpen(ctx context.Context, timeout time.Duration) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+func (b *hangingBreaker) ConfirmClose(ctx context.Context, timeout time.Duration) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// TestTripTimeoutResetsToArmed reproduces the reported defect: when breaker
+// position confirmation times out, the protect must return to armed (not stay
+// stuck in "acting"), so a re-trip is not rejected as busy and reset is allowed.
+func TestTripTimeoutResetsToArmed(t *testing.T) {
+	bus := event.NewBus()
+	p := New("U06-PROT", 50*time.Millisecond, bus)
+	u := unit.NewUnit("U06", 250, bus)
+	applyRunning(u, bus)
+	breaker := &hangingBreaker{}
+
+	err := p.Trip(context.Background(), breaker, u, "U06", "overvoltage")
+	if err != ErrTripTimeout {
+		t.Fatalf("trip err = %v, want ErrTripTimeout", err)
+	}
+	if p.State() != ProtectArmed {
+		t.Fatalf("state = %v, want armed after timeout", p.State())
+	}
+
+	// The previously wedged behavior: a second trip is rejected as busy and
+	// reset is rejected as not-tripped. Both must now succeed.
+	if err := p.Trip(context.Background(), breaker, u, "U06", "overvoltage"); err != ErrTripTimeout {
+		t.Fatalf("re-trip err = %v, want ErrTripTimeout (not busy)", err)
+	}
+	if p.State() != ProtectArmed {
+		t.Fatalf("state = %v, want armed after re-trip timeout", p.State())
+	}
+	// Reset from armed should report not-tripped (not be ignored silently), and
+	// crucially must not be blocked by a wedged acting state.
+	if err := p.Reset(context.Background(), breaker, u, "U06"); err != ErrProtectNotTripped {
+		t.Fatalf("reset err = %v, want ErrProtectNotTripped", err)
+	}
+}
+
+// TestTripConfirmFailedResetsToArmed covers the sibling path where the breaker
+// reports a definitive "not open" instead of timing out: the protect must also
+// return to armed so the operator is not forced to restart.
+func TestTripConfirmFailedResetsToArmed(t *testing.T) {
+	bus := event.NewBus()
+	p := New("U07-PROT", time.Second, bus)
+	u := unit.NewUnit("U07", 250, bus)
+	applyRunning(u, bus)
+	breaker := dc.NewBreaker("U07-BRK", bus) // stays closed -> ConfirmOpen returns false immediately
+
+	err := p.Trip(context.Background(), breaker, u, "U07", "overvoltage")
+	if err != ErrBreakerConfirmFailed {
+		t.Fatalf("trip err = %v, want ErrBreakerConfirmFailed", err)
+	}
+	if p.State() != ProtectArmed {
+		t.Fatalf("state = %v, want armed after confirm failure", p.State())
+	}
+}
