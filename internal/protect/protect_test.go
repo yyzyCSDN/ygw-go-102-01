@@ -83,6 +83,28 @@ func TestResetRequiresTrippedState(t *testing.T) {
 	}
 }
 
+func TestResetRejectedWhenBreakerNotOpen(t *testing.T) {
+	bus := event.NewBus()
+	p := New("U06-PROT", time.Second, bus)
+	breaker := dc.NewBreaker("U06-BRK", bus)
+	u := unit.NewUnit("U06", 250, bus)
+	applyRunning(u, bus)
+	// 断路器仍在合位（跳闸未真正分断），复归送电必须被拒。
+	p.ApplyState(ProtectTripped)
+	if err := p.Reset(context.Background(), breaker, u, "U06"); err == nil {
+		t.Fatal("reset with breaker closed should be rejected")
+	}
+	if p.State() != ProtectTripped {
+		t.Fatalf("state = %v, want tripped after rejected reset", p.State())
+	}
+	if breaker.Position() != dc.BreakerClosed {
+		t.Fatalf("breaker position = %v, want closed (no close allowed)", breaker.Position())
+	}
+	if breaker.Operations() != 0 {
+		t.Fatalf("operations = %d, want 0 (no close should occur)", breaker.Operations())
+	}
+}
+
 func TestTripCount(t *testing.T) {
 	bus := event.NewBus()
 	p := New("U05-PROT", time.Second, bus)

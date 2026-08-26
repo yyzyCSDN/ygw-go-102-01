@@ -22,6 +22,12 @@ func (p *Protect) Reset(ctx context.Context, breaker Breaker, source UnitStateSo
 		p.abortReset(unitID, ErrUnitNotReady)
 		return ErrUnitNotReady
 	}
+	// 复归送电前必须确认断路器真的处于分位，否则断路器尚在合位就送电将造成短路。
+	opened, err := breaker.ConfirmOpen(ctx, p.timeout)
+	if err != nil || !opened {
+		p.abortReset(unitID, ErrBreakerNotOpen)
+		return ErrBreakerNotOpen
+	}
 	if err := breaker.Close(); err != nil {
 		p.abortReset(unitID, err)
 		return err
