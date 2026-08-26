@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	ErrUnknownUnit    = errors.New("unknown unit")
-	ErrUnknownProtect = errors.New("unknown protection")
+	ErrUnknownUnit      = errors.New("unknown unit")
+	ErrUnknownProtect   = errors.New("unknown protection")
+	ErrDuplicateCommand = errors.New("duplicate command")
 )
 
 func (c *Console) StartUnit(ctx context.Context, unitID string, mon *dc.Monitor, tracker unit.LoadTracker, writer unit.RecordWriter) error {
@@ -65,18 +66,24 @@ func (c *Console) Restore(ctx context.Context, cmdID string, p *protect.Protect,
 	if p == nil {
 		return ErrUnknownProtect
 	}
-	c.recordRestoreDispatch(cmdID)
+	if err := c.recordRestoreDispatch(cmdID); err != nil {
+		return err
+	}
 	return p.Reset(ctx, breaker, source, unitID)
 }
 
-func (c *Console) recordRestoreDispatch(cmdID string) {
+func (c *Console) recordRestoreDispatch(cmdID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
 	c.pruneRestores(now)
+	if _, seen := c.restoreSeen[cmdID]; seen {
+		return ErrDuplicateCommand
+	}
 	c.restoreSeen[cmdID] = now
 	c.restores++
 	c.commands++
+	return nil
 }
 
 func (c *Console) pruneRestores(now time.Time) {
