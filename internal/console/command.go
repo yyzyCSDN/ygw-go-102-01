@@ -1,0 +1,90 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"tractionpower/internal/dc"
+	"tractionpower/internal/event"
+	"tractionpower/internal/protect"
+	"tractionpower/internal/unit"
+)
+
+var (
+	ErrUnknownUnit    = errors.New("unknown unit")
+	ErrUnknownProtect = errors.New("unknown protection")
+)
+
+func (c *Console) StartUnit(ctx context.Context, unitID string, mon *dc.Monitor, tracker unit.LoadTracker, writer unit.RecordWriter) error {
+	u := c.Unit(unitID)
+	if u == nil {
+		return ErrUnknownUnit
+	}
+	c.mu.Lock()
+	c.commands++
+	c.mu.Unlock()
+	return u.Start(ctx, mon, tracker, writer)
+}
+
+func (c *Console) StopUnit(ctx context.Context, unitID string, tracker unit.LoadTracker, writer unit.RecordWriter) error {
+	u := c.Unit(unitID)
+	if u == nil {
+		return ErrUnknownUnit
+	}
+	c.mu.Lock()
+	c.commands++
+	c.mu.Unlock()
+	return u.Stop(ctx, tracker, writer)
+}
+
+func (c *Console) SetLocal(unitID string, local bool) error {
+	u := c.Unit(unitID)
+	if u == nil {
+		return ErrUnknownUnit
+	}
+	c.mu.Lock()
+	c.commands++
+	c.mu.Unlock()
+	return u.SetLocal(local)
+}
+
+func (c *Console) TripProtect(ctx context.Context, unitID, reason string, breaker protect.Breaker) error {
+	p := c.Protect(unitID)
+	if p == nil {
+		return ErrUnknownProtect
+	}
+	u := c.Unit(unitID)
+	c.mu.Lock()
+	c.commands++
+	c.mu.Unlock()
+	return p.Trip(ctx, breaker, u, unitID, reason)
+}
+
+func (c *Console) Restore(ctx context.Context, cmdID string, p *protect.Protect, breaker protect.Breaker, source protect.UnitStateSource, unitID string) error {
+	if p == nil {
+		return ErrUnknownProtect
+	}
+	if !c.deduplicatedRestore(cmdID) {
+		return nil
+	}
+	return p.Reset(ctx, breaker, source, unitID)
+}
+
+func (c *Console) pruneRestores(now time.Time) {
+	for id, at := range c.restoreSeen {
+		if now.Sub(at) > c.restoreWindow {
+			delete(c.restoreSeen, id)
+		}
+	}
+}
+
+func (c *Console) ReplayEvents(events []event.Event) {
+	for _, e := range c.bus.ReplaySorted(events) {
+		u := c.Unit(e.UnitID)
+		if u == nil {
+			continue
+		}
+		u.ApplyEvent(e)
+	}
+}
