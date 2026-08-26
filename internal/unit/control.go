@@ -28,19 +28,22 @@ func (u *Unit) Start(ctx context.Context, mon *dc.Monitor, tracker LoadTracker, 
 	u.lastErr = ""
 	u.mu.Unlock()
 	u.publish(UnitStarting, "start-request")
-	err := u.startSequence(ctx, mon, tracker, writer)
-	if err != nil {
-		u.recordStartFailure(err)
+	if err := u.startSequence(ctx, mon, tracker, writer); err != nil {
+		u.failStart(err)
+		return err
 	}
 	u.finishStart()
 	return nil
 }
 
-func (u *Unit) recordStartFailure(err error) {
+// failStart rolls back a failed start: the unit never came up, so it must read
+// as off (not running) and remain available for a fresh dispatch. Mirrors failStop.
+func (u *Unit) failStart(err error) {
 	u.mu.Lock()
+	u.state = UnitOff
 	u.lastErr = err.Error()
 	u.mu.Unlock()
-	u.publish(UnitStarting, "start-failure-recorded")
+	u.publish(UnitOff, "start-failed")
 }
 
 func (u *Unit) finishStart() {
