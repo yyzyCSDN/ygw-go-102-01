@@ -66,16 +66,14 @@ type Protect struct {
 	state      ProtectState
 	lastReason string
 	tripped    map[string]bool
-	staleCache map[string]unit.UnitState
 }
 
 func New(id string, timeout time.Duration, bus *event.Bus) *Protect {
 	return &Protect{
-		id:         id,
-		timeout:    timeout,
-		bus:        bus,
-		tripped:    make(map[string]bool),
-		staleCache: make(map[string]unit.UnitState),
+		id:      id,
+		timeout: timeout,
+		bus:     bus,
+		tripped: make(map[string]bool),
 	}
 }
 
@@ -135,18 +133,20 @@ func (p *Protect) publish(state ProtectState, action, unitID string) {
 	})
 }
 
+// SendAllowed reports whether power may be sent to the unit after a restore.
+// It reads the unit's live state through the supplied source so that, once the
+// unit has been reset (e.g. back to UnitOff), the judgment uses the latest
+// state instead of the stale stopping state cached at trip time. Reading the
+// stale cache would keep blocking power even after the unit recovered.
 func (p *Protect) SendAllowed(unitID string, source UnitStateSource) bool {
-	state := p.snapshotUnitState(unitID)
+	if source == nil {
+		return false
+	}
+	state := source.State()
 	if state == unit.UnitStopping {
 		return false
 	}
 	return true
-}
-
-func (p *Protect) snapshotUnitState(unitID string) unit.UnitState {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.staleCache[unitID]
 }
 
 func (p *Protect) requireBreakerOpen(ctx context.Context, breaker Breaker) error {

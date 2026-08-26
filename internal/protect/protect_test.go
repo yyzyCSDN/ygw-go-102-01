@@ -101,3 +101,73 @@ func TestTripCount(t *testing.T) {
 func applyRunning(u *unit.Unit, bus *event.Bus) {
 	u.ApplyEvent(event.Event{Kind: event.KindUnitState, UnitID: u.ID(), Seq: 1, Payload: map[string]string{"state": "running"}})
 }
+
+func applyOff(u *unit.Unit, bus *event.Bus) {
+	u.ApplyEvent(event.Event{Kind: event.KindUnitState, UnitID: u.ID(), Seq: 2, Payload: map[string]string{"state": "off"}})
+}
+
+// TestResetAfterUnitRecovered guards against the stale-state bug: once the
+// unit has recovered to UnitOff after a trip, the restore path must judge the
+// unit ready for power using its live state instead of the stopping state
+// cached at trip time. Before the fix, SendAllowed read staleCache (which was
+// never cleared on restore) and the unit stayed blocked as stopping forever.
+func TestResetAfterUnitRecovered(t *testing.T) {
+	bus := event.NewBus()
+	p := New("U06-PROT", time.Second, bus)
+	breaker := dc.NewBreaker("U06-BRK", bus)
+	u := unit.NewUnit("U06", 250, bus)
+	applyRunning(u, bus)
+	if err := breaker.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := p.Trip(context.Background(), breaker, u, "U06", "overvoltage"); err != nil {
+		t.Fatalf("trip: %v", err)
+	}
+	if u.State() != unit.UnitRunning {
+		t.Fatalf("unit state after trip = %v, want running", u.State())
+	}
+	// Unit recovers: stop completes and the unit is back to a ready (off) state.
+	applyOff(u, bus)
+	if u.State() != unit.UnitOff {
+		t.Fatalf("unit state after recover = %v, want off", u.State())
+	}
+	if err := p.Reset(context.Background(), breaker, u, "U06"); err != nil {
+		t.Fatalf("reset after recover: %v", err)
+	}
+	if p.State() != ProtectReset {
+		t.Fatalf("state = %v, want reset", p.State())
+	}
+	if p.IsTripped("U06") {
+		t.Fatal("unit should no longer be marked tripped after reset")
+	}
+}
+
+// TestSendAllowedReadsLiveState confirms SendAllowed consults the live source
+// state rather than a trip-time cache, so a recovered (off) unit is allowed to
+// receive power while a stopping unit is still blocked.
+func TestSendAllowedReadsLiveState(t *testing.T) {
+	bus := event.NewBus()
+	p := New("U07-PROT", time.Second, bus)
+	breaker := dc.NewBreaker("U07-BRK", bus)
+	u := unit.NewUnit("U07", 250, bus)
+	applyRunning(u, bus)
+	if err := breaker.Open(); err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	// A real trip populates the trip-time state; SendAllowed must still reflect
+	// the current (live) unit state afterward, not the trip-time snapshot.
+	if err := p.Trip(context.Background(), breaker, u, "U07", "overvoltage"); err != nil {
+		t.Fatalf("trip: %v", err)
+	}
+	if !p.SendAllowed("U07", u) {
+		t.Fatal("running unit should be allowed power")
+	}
+	applyOff(u, bus)
+	if !p.SendAllowed("U07", u) {
+		t.Fatal("recovered (off) unit should be allowed power")
+	}
+	u.ApplyEvent(event.Event{Kind: event.KindUnitState, UnitID: u.ID(), Seq: 3, Payload: map[string]string{"state": "stopping"}})
+	if p.SendAllowed("U07", u) {
+		t.Fatal("stopping unit should not be allowed power")
+	}
+}

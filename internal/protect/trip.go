@@ -2,8 +2,6 @@ package protect
 
 import (
 	"context"
-
-	"tractionpower/internal/unit"
 )
 
 type confirmResult struct {
@@ -50,7 +48,6 @@ func (p *Protect) Trip(ctx context.Context, breaker Breaker, source UnitStateSou
 	p.state = ProtectTripped
 	if source != nil {
 		p.tripped[unitID] = true
-		p.staleCache[unitID] = unit.UnitStopping
 	}
 	p.mu.Unlock()
 	p.publish(ProtectTripped, "trip-complete", unitID)
